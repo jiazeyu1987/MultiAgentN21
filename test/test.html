@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Supabase Test</title>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+    <h1>Supabase 测试</h1>
+    <button onclick="testInsert()">测试插入</button>
+    <pre id="result"></pre>
+
+    <script>
+        const supabaseUrl = 'https://yfcsmgqbuacpznklxiux.supabase.co'
+        const supabaseKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlmY3NtZ3FidWFjcHpua2x4aXV4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjIwNDU3NDAsImV4cCI6MjA3NzYyMTc0MH0._byEOY2yeZn36iujnvypuGejzUOpHOCrtSJLSk60PN4'
+        
+        const supabase = window.supabase.createClient(supabaseUrl, supabaseKey)
+
+        async function testInsert() {
+            const result = document.getElementById('result')
+            result.textContent = '测试中...\n'
+            
+            try {
+                // 测试UUID生成
+                const uuid = crypto.randomUUID()
+                result.textContent += `生成的UUID: ${uuid}\n`
+                result.textContent += `UUID类型: ${typeof uuid}\n\n`
+                
+                // 测试插入
+                result.textContent += '尝试插入数据库...\n'
+                const { data, error } = await supabase
+                    .from('projects')
+                    .insert({
+                        user_id: uuid,
+                        title: '测试项目 ' + new Date().toLocaleString(),
+                        description: '测试描述',
+                        status: 'draft'
+                    })
+                    .select()
+                    .maybeSingle()
+                
+                if (error) {
+                    result.textContent += `错误: ${JSON.stringify(error, null, 2)}\n`
+                } else {
+                    result.textContent += `成功!\n${JSON.stringify(data, null, 2)}\n`
+                }
+            } catch (err) {
+                result.textContent += `异常: ${err.message}\n${err.stack}\n`
+            }
+        }
+    </script>
+</body>
+</html>
