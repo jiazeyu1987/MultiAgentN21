@@ -128,3 +128,21 @@ export type CollaborationStep =
   | { step: 'iterating', iteration: number }
   | { step: 'completed', finalVersion: number }
   | { step: 'error', error: string }
+
+export interface LLMStatus {
+  id: string
+  label: string
+  provider: string
+  model: string
+  status: 'waiting' | 'working' | 'completed' | 'error'
+}
+
+export interface LLMTraceItem {
+  id: string
+  role: 'specialist' | Supervisor | string
+  provider: string
+  model: string
+  prompt_messages: Array<{ role: string; content: string }>
+  response_text: string
+  timestamp?: string
+}

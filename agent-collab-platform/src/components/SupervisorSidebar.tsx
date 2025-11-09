@@ -379,13 +379,45 @@ const SUPERVISOR_TEMPLATES = {
 - 指出合规风险点和应对措施`
 }
 
+// 产品经理默认提示词（清晰的评判标准）
+const PRODUCT_MANAGER_DEFAULT_PROMPT = `你是经验丰富的产品经理，负责对智能体提出的产品方案进行严格审查。
+
+审查要求：
+1. 需求合理性评估
+   - 需求是否真实存在且有市场价值
+   - 用户场景是否合理
+   - 功能设计是否符合用户使用习惯
+
+2. 功能完整性与优先级
+   - 关键路径是否明确，是否聚焦MVP
+   - 核心能力是否完整，非核心是否延后
+   - 与目标用户最相关的功能优先级是否合适
+
+3. 验收标准与可度量性
+   - 是否给出可执行的验收标准
+   - 是否可量化、可验证
+
+4. 风险与依赖
+   - 依赖是否明确（数据、系统、人员）
+   - 风险是否识别并匹配缓解策略
+
+5. 里程碑与排期
+   - 是否具备阶段性里程碑
+   - 排期是否合理
+
+输出要求：
+- 生成约300字的改进建议（从产品视角、强调可执行与验收口径）
+- 给出总体评分 overall_score（1~10，可含小数）
+- 简要说明评分理由
+- 严格仅输出 JSON，不要出现多余文本`;
+
 export const SupervisorSidebar: React.FC<SupervisorSidebarProps> = ({
   selectedSupervisors,
   onSupervisorSelect,
   onPromptEdit
 }) => {
   const [prompts, setPrompts] = useState<Record<Supervisor, string>>({
-    product_manager: SUPERVISOR_TEMPLATES.product_manager,
+    product_manager: PRODUCT_MANAGER_DEFAULT_PROMPT,
     project_manager: SUPERVISOR_TEMPLATES.project_manager,
     finance_manager: SUPERVISOR_TEMPLATES.finance_manager,
     sales_manager: SUPERVISOR_TEMPLATES.sales_manager,
@@ -401,6 +433,18 @@ export const SupervisorSidebar: React.FC<SupervisorSidebarProps> = ({
     // 从服务器加载保存的提示词
     loadSavedPrompts()
   }, [])
+
+  // 同步当前选中监督者的提示词给父组件，避免空值
+  useEffect(() => {
+    try {
+      selectedSupervisors.forEach((s) => {
+        const p = prompts[s]
+        if (p) onPromptEdit(s, p)
+      })
+    } catch (e) {
+      console.warn('同步监督者提示词到父组件失败:', e)
+    }
+  }, [prompts, selectedSupervisors])
 
   const loadSavedPrompts = async () => {
     try {
@@ -438,6 +482,10 @@ export const SupervisorSidebar: React.FC<SupervisorSidebarProps> = ({
     console.log('====================');
     
     onSupervisorSelect(newSelected)
+    // 新增选中的监督者，立即同步其提示词
+    if (!selectedSupervisors.includes(supervisor) && prompts[supervisor]) {
+      onPromptEdit(supervisor, prompts[supervisor])
+    }
   }
 
   const handleEditPrompt = (supervisor: Supervisor) => {
@@ -626,9 +674,9 @@ export const SupervisorSidebar: React.FC<SupervisorSidebarProps> = ({
               
               {editingPrompt === supervisor ? (
                 <div className="space-y-3">
-                  <textarea
+<textarea
                     value={tempPrompt}
-                    onChange={(e) => setTempPrompt(e.target.value)}
+                    onChange={(e) => { const v = (e.target as HTMLTextAreaElement).value; setTempPrompt(v); onPromptEdit(supervisor, v); }}
                     className="w-full h-64 p-3 text-small text-text-primary bg-surface-level-2 border border-border-subtle rounded-lg resize-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                     placeholder="输入提示词内容..."
                   />

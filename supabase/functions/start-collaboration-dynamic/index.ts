@@ -24,8 +24,8 @@ Deno.serve(async (req) => {
             });
         }
 
-        // 设置监督者列表
-        const selectedSupervisors = supervisors || ['产品经理', '项目经理', '财务经理', '销售经理', '营销经理', '技术经理', '法务经理', '合规经理'];
+        // 设置监督者列表（使用技术键，避免前端角色显示错误）
+        const selectedSupervisors = supervisors || ['product_manager', 'project_manager', 'finance_manager', 'sales_manager', 'marketing_manager', 'tech_manager', 'legal_manager', 'compliance_manager'];
 
         // 获取环境变量
         const apiKey = Deno.env.get('ALIBABA_BAILIAN_API_KEY');
@@ -94,7 +94,7 @@ Deno.serve(async (req) => {
             console.log(`=== 第${currentIteration}轮迭代开始 ===`);
             
             // 步骤1：所有监督者并行评分
-            const evaluations = await evaluateWithAllSupervisors(
+            const evaluations = await evaluateWithAllSupervisorsPure(
                 version1,
                 selectedSupervisors,
                 supervisorPrompts,
@@ -109,12 +109,38 @@ Deno.serve(async (req) => {
             // 保存评估反馈
             await saveEvaluations(evaluations, version1.id, supabaseUrl, supabaseKey);
 
-            // 生成监督者反馈消息
+            // 将 LLM 监督者评估映射到版本内容，供前端版本历史展示
+            try {
+                const evalMap = Object.fromEntries(
+                    evaluations.map((e: any) => [
+                        e.supervisor_type,
+                        {
+                            approved: e.is_approved,
+                            feedback: e.feedback,
+                            overall_score: e.score,
+                            improvements_noted: Array.isArray(e.improvements) ? e.improvements.join(', ') : String(e.improvements || ''),
+                            strict_feedback: e.reasoning,
+                            raw_response: e.raw_response || null
+                        }
+                    ])
+                );
+                // 不影响数据库，仅用于本次返回
+                // @ts-ignore
+                version1.content = { ...(version1.content || {}), supervisor_evaluations: evalMap };
+            } catch (_) {}
+
+            // 生成监督者反馈消息 + 打印LLM原始回复
             evaluations.forEach(evaluation => {
                 allMessages.push({
                     role: evaluation.supervisor_type,
-                    content: `我已经完成第${currentIteration}轮评估。\n\n评分：${evaluation.score}/10分\n\n反馈：${evaluation.feedback}\n\n改进建议：${evaluation.improvements.join(', ')}`
+                    content: `我已经完成第${currentIteration}轮评估。\n\n评分：${evaluation.score}分\n\n反馈：${evaluation.feedback}\n\n改进建议：${evaluation.improvements.join(', ')}`
                 });
+                if (evaluation.raw_response) {
+                    allMessages.push({
+                        role: evaluation.supervisor_type,
+                        content: `LLM原始回复（第${currentIteration}轮）：\n\n${evaluation.raw_response}`
+                    });
+                }
             });
 
             // 检查是否所有监督者都通过
@@ -132,7 +158,7 @@ Deno.serve(async (req) => {
             }
 
             // 步骤2：执行智能体基于所有反馈生成新版本
-            const nextVersion = await generateNextVersion(
+            const nextVersion = await generateNextVersionPure(
                 version1,
                 evaluations,
                 requirement,
@@ -190,7 +216,6 @@ Deno.serve(async (req) => {
             versions: allVersions,
             iterationSummary: {
                 total_iterations: currentIteration,
-                final_score: 9.0, // 简化处理
                 improvements_made: currentIteration > 1,
                 all_supervisors_approved: allVersions.length > 1
             }
@@ -422,7 +447,8 @@ async function saveEvaluations(evaluations, versionId, supabaseUrl, supabaseKey)
                 content: JSON.stringify({
                     feedback: evaluation.feedback,
                     improvements: evaluation.improvements,
-                    reasoning: evaluation.reasoning
+                    reasoning: evaluation.reasoning,
+                    raw_response: evaluation.raw_response || null
                 }),
                 improvements: JSON.stringify(evaluation.improvements)
             })
@@ -529,4 +555,116 @@ async function callLLM(prompt, apiKey, apiEndpoint) {
 
     const data = await response.json();
     return data.output?.text || '';
+}
+
+// ====== Pure LLM next-version generation (no fallback) ======
+async function generateNextVersionPure(currentVersion, evaluations, requirement, apiKey, apiEndpoint, supabaseUrl, supabaseKey, projectId, versionNumber) {
+    const allImprovements = evaluations.flatMap(e => e.improvements);
+    const consolidatedImprovements = [...new Set(allImprovements)];
+
+    const upgradePrompt = `你是一位专业的产品执行官。
+
+原始需求：
+${requirement}
+
+当前版本：
+${JSON.stringify(currentVersion.content, null, 2)}
+
+监督者反馈：
+${evaluations.map(e => `${e.supervisor_type}(评分:${e.score}): ${e.feedback} - 建议: ${Array.isArray(e.improvements)?e.improvements.join(', '):e.improvements}`).join('\n')}
+
+请严格返回改进后的JSON：`;
+
+    const response = await callLLM(upgradePrompt, apiKey, apiEndpoint);
+    const jsonMatch = response.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) {
+        throw new Error('无法解析改进版本的JSON');
+    }
+    const content = JSON.parse(jsonMatch[0]);
+
+    const versionResponse = await fetch(`${supabaseUrl}/rest/v1/task_versions`, {
+        method: 'POST',
+        headers: {
+            'Authorization': `Bearer ${supabaseKey}`,
+            'apikey': supabaseKey,
+            'Content-Type': 'application/json',
+            'Prefer': 'return=representation'
+        },
+        body: JSON.stringify({
+            project_id: projectId,
+            version_number: versionNumber,
+            content: content,
+            created_by: 'product_specialist',
+            status: 'pending'
+        })
+    });
+
+    if (!versionResponse.ok) {
+        throw new Error(`创建版本失败: ${versionResponse.status}`);
+    }
+
+    const versions = await versionResponse.json();
+    return versions[0];
+}
+
+// ====== Pure LLM scoring (no post-processing) ======
+async function evaluateWithAllSupervisorsPure(version, supervisors, supervisorPrompts, apiKey, apiEndpoint, iteration, allVersions) {
+    console.log('开始并行评估（纯LLM评分），监督者数量:', supervisors.length);
+    const evaluations = await Promise.all(
+        supervisors.map((supervisorType) =>
+            evaluateSingleSupervisorPure(
+                version,
+                supervisorType,
+                supervisorPrompts?.[supervisorType] || '',
+                apiKey,
+                apiEndpoint,
+                iteration,
+                allVersions
+            )
+        )
+    );
+    return evaluations;
+}
+
+async function evaluateSingleSupervisorPure(version, supervisorType, customPrompt, apiKey, apiEndpoint, iteration, allVersions) {
+    const basePrompt = getBaseSupervisorPrompt ? getBaseSupervisorPrompt(supervisorType) : '';
+    const prompt = `${basePrompt}
+
+当前版本数据:
+${JSON.stringify(version.content, null, 2)}
+
+监督者自定义提示词:
+${customPrompt || '无'}
+
+这是第${iteration}轮评估，请给出0-10分的评分，并给出改进建议。
+
+请严格返回JSON：
+{
+  "score": 数字评分,
+  "feedback": "文字反馈",
+  "improvements": ["建议1", "建议2"],
+  "reasoning": "评分依据"
+}`;
+
+    const response = await callLLM(prompt, apiKey, apiEndpoint);
+    // 打印并返回LLM原始完整回复
+    try { console.log(`[${supervisorType}] 第${iteration}轮 LLM原始回复:`, response); } catch (_) {}
+    const jsonMatch = response.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) {
+        throw new Error('无法找到JSON评估结果');
+    }
+    const parsed = JSON.parse(jsonMatch[0]);
+    const rawScore = Number(parsed.score);
+    if (!Number.isFinite(rawScore)) {
+        throw new Error('LLM 返回的评分无效');
+    }
+    return {
+        supervisor_type: supervisorType,
+        score: rawScore,
+        feedback: parsed.feedback ?? response,
+        improvements: Array.isArray(parsed.improvements) ? parsed.improvements : [parsed.improvements].filter(Boolean),
+        reasoning: parsed.reasoning ?? '基于监督者评估',
+        is_approved: rawScore >= 8.0,
+        raw_response: response
+    };
 }

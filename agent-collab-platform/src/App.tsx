@@ -7,7 +7,8 @@ import { VersionHistory } from './components/VersionHistory'
 import { StatusCard } from './components/StatusCard'
 import { ChartView } from './components/ChartView'
 import { SupervisorSidebar } from './components/SupervisorSidebar'
-import { ChatMessage, TaskVersion, CollaborationSession, Supervisor } from './types'
+import { ConversationDetails } from './components/ConversationDetails'
+import { ChatMessage, TaskVersion, CollaborationSession, Supervisor, LLMStatus, LLMTraceItem } from './types'
 import { supabase } from './lib/supabase'
 import './App.css'
 
@@ -34,6 +35,10 @@ function App() {
   
   // 新增：动态升级系统开关
   const [useDynamicUpgrade, setUseDynamicUpgrade] = useState(false)
+
+  // LLM 运行状态
+  const [llmStatuses, setLlmStatuses] = useState<LLMStatus[]>([])
+  const [llmTrace, setLlmTrace] = useState<LLMTraceItem[]>([])
   
   // 监督者相关状态
   const [selectedSupervisors, setSelectedSupervisors] = useState<Supervisor[]>(['product_manager'])
@@ -221,6 +226,7 @@ function App() {
         setProgress(0)
         setStatusMessage('')
         setActiveTab('chat')
+        setLlmStatuses([])
         setHasSavedSession(false)
         
         alert('已清除所有数据，恢复到初始状态')
@@ -243,6 +249,8 @@ function App() {
         activeProjectId: projectId,
         chartData: chartData,
         selectedVersionForChart: selectedVersionForChart,
+        llmStatuses: llmStatuses,
+        llmTrace: llmTrace,
         savedAt: new Date().toISOString()
       }
 
@@ -285,6 +293,8 @@ function App() {
         setMessages(sessionData.chatMessages || [])
         setVersions(sessionData.taskVersions || [])
         setChartData(sessionData.chartData || [])
+        setLlmStatuses(sessionData.llmStatuses || [])
+        setLlmTrace(sessionData.llmTrace || [])
         setSelectedVersionForChart(sessionData.selectedVersionForChart || '')
         setActiveTab(sessionData.currentTab === 'chart' ? 'chart' : 'chat')
         
@@ -354,6 +364,13 @@ function App() {
     setStatusMessage('正在启动智能体协作...')
     setMessages([])
 
+    // 初始化 LLM 状态（生成->评审->改进）
+    const initialStatuses: LLMStatus[] = [
+      { id: 'specialist_generate', label: '方案生成', provider: '未知', model: '未知', status: 'working' },
+      ...selectedSupervisors.map((s) => ({ id: `eval_${s}`, label: `${s}评审`, provider: '未知', model: '未知', status: 'waiting' as const }))
+    ]
+    setLlmStatuses(initialStatuses)
+
     try {
       // 提取文件URLs
       const fileUrls = uploadedFiles.map(f => f.url).filter(url => url)
@@ -368,16 +385,16 @@ function App() {
       console.log('useDynamicUpgrade:', useDynamicUpgrade);
       console.log('=============================');
       
-      // 根据用户选择调用不同的Edge Function
-      const functionName = useDynamicUpgrade ? 'start-collaboration-dynamic' : 'start-collaboration-simple';
-      console.log('使用Edge Function:', functionName);
+      // 统一走纯 LLM 流，禁止其它分支
+      const functionName = 'start-collaboration-llm';
+      console.log('使用Edge Function(LLM):', functionName);
       
       const { data, error } = await supabase.functions.invoke(functionName, {
         body: {
           projectId,
           requirement,
           fileUrls,
-          selectedSupervisors,
+          supervisors: selectedSupervisors,
           supervisorPrompts
         }
       })
@@ -387,6 +404,18 @@ function App() {
         setStatus('error')
         setStatusMessage('协作过程出现错误: ' + error.message)
         setIsExecuting(false)
+        alert('协作失败：' + (error.message || '未知错误'))
+        return
+      }
+
+      // 后端返回错误时，直接中止并弹窗
+      if (data && (data.error || data.success === false)) {
+        const msg = typeof data.error === 'string' ? data.error : (data.error?.message || '后端返回错误')
+        console.error('协作后端错误:', msg)
+        setStatus('error')
+        setStatusMessage('协作过程出现错误: ' + msg)
+        setIsExecuting(false)
+        alert('协作失败：' + msg)
         return
       }
 
@@ -438,6 +467,12 @@ function App() {
         console.log('=== 调试信息结束 ===')
         console.log('使用Edge Function返回的所有版本:', data.versions)
         setVersions(data.versions)
+        if ((data as any).llm_status) {
+          setLlmStatuses((data as any).llm_status)
+        }
+        if ((data as any).llm_trace) {
+          setLlmTrace((data as any).llm_trace)
+        }
       } else if (data && data.allVersions) {
         console.log('使用Edge Function返回的所有版本:', data.allVersions)
         setVersions(data.allVersions)
@@ -455,11 +490,13 @@ function App() {
         setVersions([data.finalVersion])
       }
 
-    } catch (err) {
+    } catch (err: any) {
       console.error('协作异常:', err)
       setStatus('error')
       setStatusMessage('协作过程出现异常')
       setIsExecuting(false)
+      const msg = err?.message || String(err)
+      alert('协作异常：' + msg)
     }
   }
 
@@ -647,12 +684,12 @@ function App() {
 
   const getNavigationStatus = () => {
     const statusMap = {
-      idle: { label: '就绪', type: 'ready' as const },
-      analyzing: { label: '执行中', type: 'executing' as const },
-      evaluating: { label: '执行中', type: 'executing' as const },
-      iterating: { label: '执行中', type: 'executing' as const },
-      completed: { label: '已完成', type: 'completed' as const },
-      error: { label: '错误', type: 'error' as const }
+      idle: { label: '方案生成', type: 'ready' as const },
+      analyzing: { label: '方案生成', type: 'executing' as const },
+      evaluating: { label: '方案生成', type: 'executing' as const },
+      iterating: { label: '方案生成', type: 'executing' as const },
+      completed: { label: '方案生成', type: 'completed' as const },
+      error: { label: '方案生成', type: 'error' as const }
     }
     return statusMap[status]
   }
@@ -660,21 +697,21 @@ function App() {
   const progressSteps = [
     {
       id: 'analyze',
-      label: '专员分析',
+      label: '方案生成',
       status: status === 'idle' ? 'idle' as const : 
               status === 'analyzing' ? 'executing' as const :
               status === 'error' ? 'error' as const : 'completed' as const
     },
     {
       id: 'evaluate',
-      label: '经理评估',
+      label: '方案生成',
       status: status === 'idle' || status === 'analyzing' ? 'idle' as const :
               status === 'evaluating' ? 'executing' as const :
               status === 'error' ? 'error' as const : 'completed' as const
     },
     {
       id: 'iterate',
-      label: '迭代优化',
+      label: '方案生成',
       status: status === 'idle' || status === 'analyzing' || status === 'evaluating' ? 'idle' as const :
               status === 'iterating' ? 'executing' as const :
               status === 'error' ? 'error' as const : 'completed' as const
@@ -710,6 +747,24 @@ function App() {
           </div>
           
           <FileUpload onFilesUploaded={setUploadedFiles} projectId={projectId} isInitializing={isInitializing} />
+
+          {/* LLM 状态面板 */}
+          {llmStatuses && llmStatuses.length > 0 && (
+            <div className="bg-surface-level-1 border border-border-subtle rounded-lg p-4">
+              <div className="text-small font-semibold text-text-primary mb-2">LLM 执行状态</div>
+              <div className="space-y-2">
+                {llmStatuses.map((s) => (
+                  <div key={s.id} className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`w-2 h-2 rounded-full ${s.status === 'completed' ? 'bg-semantic-success' : s.status === 'working' ? 'bg-primary-400 animate-pulse' : s.status === 'error' ? 'bg-semantic-error' : 'bg-text-tertiary'}`} />
+                      <span className="text-small text-text-primary truncate">{s.label}</span>
+                    </div>
+                    <span className="text-caption text-text-tertiary font-mono">{s.provider}/{s.model}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           
           <TextArea
             label="需求描述"
@@ -850,11 +905,14 @@ function App() {
           </div>
           
           {/* 监督者侧边栏 */}
-          <SupervisorSidebar
-            selectedSupervisors={selectedSupervisors}
-            onSupervisorSelect={handleSupervisorSelect}
-            onPromptEdit={handlePromptEdit}
-          />
+          <div className="flex flex-col">
+            <SupervisorSidebar
+              selectedSupervisors={selectedSupervisors}
+              onSupervisorSelect={handleSupervisorSelect}
+              onPromptEdit={handlePromptEdit}
+            />
+            <ConversationDetails trace={llmTrace} />
+          </div>
         </div>
       </div>
 
@@ -863,7 +921,7 @@ function App() {
         <ProgressSteps steps={progressSteps} />
       </div>
     </div>
-  )
+)
 }
 
 export default App
