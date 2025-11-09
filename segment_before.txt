@@ -1,0 +1,33 @@
+version1_content['supervisor_evaluations'] = supervisor_evaluations
+
+    # No refinement step — single-scheme pipeline
+    conn.commit()
+    conn.close()
+
+    response = {
+        'messages': [
+            { 'role': 'specialist', 'content': '已根据需求生成初始方案，准备进入评审。' },
+            *[
+                { 'role': s, 'content': f'{s} 评审完成：评分 {supervisor_evaluations[s].get("overall_score", 8)} / 10。' }
+                for s in supervisors
+            ]
+        ],
+        'versions': [
+            {
+                'id': v1_id,
+                'project_id': project_id,
+                'version_number': 1,
+                'content': version1_content,
+                'created_by': 'product_specialist',
+                'created_at': now,
+                'status': 'pending'
+            }
+        ],
+        'iterationSummary': { 'total_iterations': 1 },
+        'llm_status': llm_status,
+        'llm_trace': llm_trace
+    }
+    return jsonify(response)
+
+
+
